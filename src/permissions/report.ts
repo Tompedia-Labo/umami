@@ -1,8 +1,20 @@
 import type { Report } from '@/generated/prisma/client';
+import { getBillingAccess, getWebsiteBillingScope } from '@/lib/load';
 import type { Auth } from '@/lib/types';
+import { getWebsite } from '@/queries/prisma';
 import type { ShareSection } from './share';
 import { canViewWebsiteSection } from './share';
 import { canDeleteWebsite, canUpdateWebsite, canViewWebsite } from './website';
+
+async function hasReportBillingAccess(report: Report) {
+  if (!process.env.CLOUD_MODE) {
+    return true;
+  }
+
+  const website = await getWebsite(report.websiteId);
+
+  return !!website && !(await getBillingAccess(await getWebsiteBillingScope(website))).isPastDue;
+}
 
 export function getReportSection(type?: string): ShareSection | null {
   switch (type) {
@@ -33,11 +45,15 @@ export async function canViewReport(auth: Auth, report: Report | null) {
     return true;
   }
 
-  if (auth.user?.id === report.userId) {
-    return true;
-  }
-
   const section = getReportSection(report.type);
+
+  // The creator keeps direct access only while they can still view the website.
+  if (
+    auth.user?.id === report.userId &&
+    (await canViewWebsite({ user: auth.user }, report.websiteId))
+  ) {
+    return hasReportBillingAccess(report);
+  }
 
   if (section) {
     return !!(await canViewWebsiteSection(auth, report.websiteId, section));
@@ -55,10 +71,6 @@ export async function canUpdateReport(auth: Auth, report: Report) {
     return true;
   }
 
-  if (auth.user.id === report.userId) {
-    return true;
-  }
-
   return !!(await canUpdateWebsite(auth, report.websiteId));
 }
 
@@ -68,10 +80,6 @@ export async function canDeleteReport(auth: Auth, report: Report) {
   }
 
   if (auth.user.isAdmin) {
-    return true;
-  }
-
-  if (auth.user.id === report.userId) {
     return true;
   }
 

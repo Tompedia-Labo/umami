@@ -11,10 +11,24 @@ const messages = {
   'en-US': enUS,
 };
 
+// Any message a translation lacks, at any depth, falls back to English rather than showing its key.
+function withFallback(fallback: Record<string, any>, translated: Record<string, any> = {}) {
+  const result = { ...fallback };
+
+  for (const [key, value] of Object.entries(translated)) {
+    const isSection = value && typeof value === 'object' && !Array.isArray(value);
+    result[key] = isSection && fallback[key] ? withFallback(fallback[key], value) : value;
+  }
+
+  return result;
+}
+
 const selector = (state: { locale: string }) => state.locale;
+const timeFormatSelector = (state: { timeFormat: string }) => state.timeFormat;
 
 export function useLocale() {
   const locale = useApp(selector);
+  const timeFormat = useApp(timeFormatSelector);
   const forceUpdate = useForceUpdate();
   const dir = getTextDirection(locale);
   const dateLocale = getDateLocale(locale);
@@ -22,7 +36,7 @@ export function useLocale() {
   async function loadMessages(locale: string) {
     const { data } = await httpGet(`${process.env.basePath || ''}/intl/messages/${locale}.json`);
 
-    messages[locale] = data;
+    messages[locale] = withFallback(enUS, data);
   }
 
   async function saveLocale(value: string) {
@@ -59,5 +73,5 @@ export function useLocale() {
     }
   }, []);
 
-  return { locale, saveLocale, messages, dir, dateLocale };
+  return { locale, saveLocale, messages, dir, dateLocale, timeFormat };
 }
