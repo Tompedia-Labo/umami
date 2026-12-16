@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { getEntity } from '@/lib/entity';
+import { getBillingAccess, getTeamBillingScope, getWebsiteBillingScope } from '@/lib/load';
 import { getTeamUser, getWebsite } from '@/queries/prisma';
 import {
   canCreateWebsite,
@@ -19,6 +20,12 @@ const { websiteFindManyMock, teamUserFindManyMock } = vi.hoisted(() => ({
 
 vi.mock('@/lib/entity', () => ({
   getEntity: vi.fn(),
+}));
+
+vi.mock('@/lib/load', () => ({
+  getBillingAccess: vi.fn(),
+  getTeamBillingScope: vi.fn(),
+  getWebsiteBillingScope: vi.fn(),
 }));
 
 vi.mock('@/queries/prisma', () => ({
@@ -58,6 +65,9 @@ beforeEach(() => {
   vi.mocked(getEntity).mockReset();
   vi.mocked(getWebsite).mockReset();
   vi.mocked(getTeamUser).mockReset();
+  vi.mocked(getBillingAccess).mockResolvedValue({ isPastDue: false, isOwner: false });
+  vi.mocked(getTeamBillingScope).mockResolvedValue({ accountId: 'owner-1', teamId: 'team-1' });
+  vi.mocked(getWebsiteBillingScope).mockResolvedValue({ accountId: 'owner-1' });
   websiteFindManyMock.mockReset();
   teamUserFindManyMock.mockReset();
 });
@@ -115,6 +125,14 @@ describe('canViewWebsite', () => {
   test('denies a non-member of the owning team', async () => {
     vi.mocked(getEntity).mockResolvedValue({ teamId: 'team-1' } as any);
     vi.mocked(getTeamUser).mockResolvedValue(null as any);
+    await expect(canViewWebsite({ user: normalUser }, 'website-1')).resolves.toBe(false);
+  });
+
+  test('denies a team member while the owning team is past due', async () => {
+    vi.mocked(getEntity).mockResolvedValue({ teamId: 'team-1' } as any);
+    vi.mocked(getTeamUser).mockResolvedValue({ role: 'team-member' } as any);
+    vi.mocked(getBillingAccess).mockResolvedValue({ isPastDue: true, isOwner: false });
+
     await expect(canViewWebsite({ user: normalUser }, 'website-1')).resolves.toBe(false);
   });
 
@@ -237,6 +255,18 @@ describe('canUpdateWebsite', () => {
     vi.mocked(getTeamUser).mockResolvedValue({ role: 'team-view-only' } as any);
     await expect(canUpdateWebsite({ user: normalUser }, 'website-1')).resolves.toBe(false);
   });
+
+  // The global view-only role must win over ownership and over any team role.
+  test('denies a globally view-only owner of a user-owned website', async () => {
+    vi.mocked(getWebsite).mockResolvedValue({ userId: 'user-2' } as any);
+    await expect(canUpdateWebsite({ user: viewOnlyUser }, 'website-1')).resolves.toBe(false);
+  });
+
+  test('denies a globally view-only user whose team role allows updates', async () => {
+    vi.mocked(getWebsite).mockResolvedValue({ teamId: 'team-1' } as any);
+    vi.mocked(getTeamUser).mockResolvedValue({ role: 'team-member' } as any);
+    await expect(canUpdateWebsite({ user: viewOnlyUser }, 'website-1')).resolves.toBe(false);
+  });
 });
 
 describe('canDeleteWebsite', () => {
@@ -268,6 +298,18 @@ describe('canDeleteWebsite', () => {
     vi.mocked(getWebsite).mockResolvedValue({ teamId: 'team-1' } as any);
     vi.mocked(getTeamUser).mockResolvedValue({ role: 'team-view-only' } as any);
     await expect(canDeleteWebsite({ user: normalUser }, 'website-1')).resolves.toBe(false);
+  });
+
+  // The global view-only role must win over ownership and over any team role.
+  test('denies a globally view-only owner of a user-owned website', async () => {
+    vi.mocked(getWebsite).mockResolvedValue({ userId: 'user-2' } as any);
+    await expect(canDeleteWebsite({ user: viewOnlyUser }, 'website-1')).resolves.toBe(false);
+  });
+
+  test('denies a globally view-only user whose team role allows deletes', async () => {
+    vi.mocked(getWebsite).mockResolvedValue({ teamId: 'team-1' } as any);
+    vi.mocked(getTeamUser).mockResolvedValue({ role: 'team-member' } as any);
+    await expect(canDeleteWebsite({ user: viewOnlyUser }, 'website-1')).resolves.toBe(false);
   });
 });
 
@@ -312,6 +354,16 @@ describe('canTransferWebsiteToUser', () => {
       canTransferWebsiteToUser({ user: normalUser }, 'website-1', 'other-user'),
     ).resolves.toBe(false);
   });
+
+  // Taking a team website into a personal account is a write, so the global view-only
+  // role must win over the team owner role.
+  test('denies a globally view-only team owner transferring to themselves', async () => {
+    vi.mocked(getWebsite).mockResolvedValue({ teamId: 'team-1' } as any);
+    vi.mocked(getTeamUser).mockResolvedValue({ role: 'team-owner' } as any);
+    await expect(
+      canTransferWebsiteToUser({ user: viewOnlyUser }, 'website-1', 'user-2'),
+    ).resolves.toBe(false);
+  });
 });
 
 describe('canTransferWebsiteToTeam', () => {
@@ -347,6 +399,14 @@ describe('canTransferWebsiteToTeam', () => {
     await expect(
       canTransferWebsiteToTeam({ user: normalUser }, 'website-1', 'team-1'),
     ).resolves.toBe(true);
+  });
+
+  test('denies a globally view-only owner who is a team owner of the destination team', async () => {
+    vi.mocked(getWebsite).mockResolvedValue({ userId: 'user-2' } as any);
+    vi.mocked(getTeamUser).mockResolvedValue({ role: 'team-owner' } as any);
+    await expect(
+      canTransferWebsiteToTeam({ user: viewOnlyUser }, 'website-1', 'team-1'),
+    ).resolves.toBe(false);
   });
 
   test('denies a team member of the destination team', async () => {
